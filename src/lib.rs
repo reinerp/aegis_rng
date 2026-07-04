@@ -7,10 +7,25 @@
 //! authenticated encryption -- only as a fast keystream / RNG backend.
 //!
 //! Hardware backends (AES-NI, VAES+AVX2, VAES+AVX512, ARM crypto NEON) are
-//! selected at runtime via CPU feature detection, with a portable software
-//! fallback (built on the `softaes` crate) when none are available.
+//! selected at runtime via CPU feature detection. **On hardware without any
+//! of those** (no AES-NI/VAES/NEON crypto extension), the fallback is
+//! scalar ChaCha8 rather than AEGIS-128X4 in software: `AegisState`'s
+//! output in that case is a completely different cipher and will *not*
+//! match libaegis or this crate's own hardware backends. ChaCha8 was chosen
+//! over software AES for that fallback because it's substantially faster
+//! with no tables or bitslicing -- see this crate's benchmarks. If you need
+//! AEGIS-128X4 specifically even in the no-hardware-AES case (e.g. for
+//! interop), that AES-based software fallback still exists (built on the
+//! `softaes` crate) but is no longer used by `AegisState`; see `soft` in
+//! this crate's source and its `bench-internals`-gated benchmarks.
 
+mod chacha8;
 mod lane;
+
+// Only reachable via `internals` (bench-internals feature) and the
+// cross-backend KAT test now that `chacha8` is AegisState's real fallback;
+// kept as a benchmark/testing reference point for AEGIS-128X4-in-software.
+#[allow(dead_code)]
 mod soft;
 
 #[cfg(feature = "bench-internals")]
@@ -37,6 +52,20 @@ pub mod internals {
 
     pub fn soft_step(bytes: &mut [[u8; 64]; 8]) -> [u8; 512] {
         crate::soft::step(bytes)
+    }
+
+    /// Scalar ChaCha8 -- the backend `AegisState` actually falls back to
+    /// when no hardware AES is available (a different cipher from
+    /// AEGIS-128X4; see the crate-level docs). Exposed here (rather than
+    /// only reachable indirectly through `AegisState` on AES-less
+    /// hardware) so it can be benchmarked directly on any machine.
+    pub fn chacha8_init(key: &[u8; 16], iv: &[u8; 16]) -> [[u8; 64]; 8] {
+        crate::chacha8::init(key, iv)
+    }
+
+    /// See [`chacha8_init`].
+    pub fn chacha8_step(bytes: &mut [[u8; 64]; 8]) -> [u8; 512] {
+        crate::chacha8::step(bytes)
     }
 
     /// Same as `soft_init`/`soft_step`, but using `softaes::unprotected`
@@ -103,8 +132,14 @@ pub mod internals {
     }
 }
 
-/// The full internal state of an AEGIS-128X4 instance: 8 "wide" AES blocks
-/// (four parallel 128-bit lanes each), 512 bytes total.
+/// The full internal state of a keystream generator instance, 512 bytes
+/// total. With a hardware AES backend this is AEGIS-128X4's 8 "wide" AES
+/// blocks (four parallel 128-bit lanes each); on the scalar-ChaCha8
+/// fallback (no hardware AES available) only the first 64 bytes hold live
+/// state (ChaCha8's 16 32-bit words) and the rest is unused padding, kept
+/// so this type is a uniform 512 bytes regardless of backend. Which layout
+/// applies is determined once, in `init`, by CPU feature detection -- see
+/// the crate-level docs.
 #[derive(Copy, Clone, PartialEq, Eq)]
 #[repr(C, align(64))]
 pub struct AegisState {
@@ -115,7 +150,9 @@ const _: () = assert!(core::mem::size_of::<AegisState>() == 512);
 
 impl AegisState {
     /// Initializes the stream cipher from a 128-bit key and a 128-bit IV
-    /// (nonce), each broadcast across AEGIS-128X4's four parallel lanes.
+    /// (nonce), each broadcast across AEGIS-128X4's four parallel lanes --
+    /// unless no hardware AES backend is available, in which case this
+    /// initializes scalar ChaCha8 instead (see the crate-level docs).
     pub fn init(key: u128, iv: u128) -> Self {
         let key = key.to_le_bytes();
         let iv = iv.to_le_bytes();
@@ -133,13 +170,17 @@ impl AegisState {
             }
         }
         AegisState {
-            blocks: soft::init(&key, &iv),
+            blocks: chacha8::init(&key, &iv),
         }
     }
 
-    /// Steps the stream cipher, producing 512 bytes of keystream (four
-    /// native 128-byte AEGIS-128X4 rate blocks, assuming an all-zero
-    /// absorbed message) and advancing the internal state accordingly.
+    /// Steps the stream cipher, producing 512 bytes of keystream and
+    /// advancing the internal state accordingly. With a hardware AES
+    /// backend, this is four native 128-byte AEGIS-128X4 rate blocks
+    /// (assuming an all-zero absorbed message); without one, it's 8
+    /// 64-byte scalar ChaCha8 blocks instead (see the crate-level docs) --
+    /// either way exactly 512 bytes, matching whichever backend `init`
+    /// picked for this instance.
     pub fn step(&mut self) -> [u8; 512] {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
@@ -153,7 +194,7 @@ impl AegisState {
                 return out;
             }
         }
-        soft::step(&mut self.blocks)
+        chacha8::step(&mut self.blocks)
     }
 }
 

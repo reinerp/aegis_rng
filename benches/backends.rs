@@ -18,6 +18,12 @@
 //! implementation, to quantify the cost of that side-channel protection.
 //! It is NOT used by `AegisState`'s real fallback and is not side-channel
 //! safe -- benchmark-only.
+//!
+//! `chacha8` benchmarks the scalar ChaCha8 backend -- unlike `soft` and
+//! `soft_fast`, this one *is* what `AegisState` actually falls back to on
+//! hardware without AES-NI/VAES/NEON (a different cipher from AEGIS-128X4;
+//! see the crate-level docs), so it's benchmarked here directly since
+//! `dispatch` on this machine will never pick it.
 
 use aegis_rng::{internals, AegisState};
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
@@ -47,6 +53,10 @@ fn bench_soft(c: &mut Criterion) {
     group.bench_function("soft_fast (unprotected, NOT side-channel safe)", |b| {
         let mut state = internals::soft_fast_init(&[0x11; 16], &[0x22; 16]);
         b.iter(|| std::hint::black_box(internals::soft_fast_step(&mut state)));
+    });
+    group.bench_function("chacha8 (real fallback, NOT AEGIS-128X4)", |b| {
+        let mut state = internals::chacha8_init(&[0x11; 16], &[0x22; 16]);
+        b.iter(|| std::hint::black_box(internals::chacha8_step(&mut state)));
     });
     group.finish();
 }
