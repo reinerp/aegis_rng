@@ -6,12 +6,18 @@
 //!
 //! Run with: `cargo bench --features bench-internals`
 //!
-//! `soft`/`sse`/`avx2`/`avx512` are only benchmarked if the CPU running this
+//! `sse`/`avx2`/`avx512` are only benchmarked if the CPU running this
 //! actually supports them (checked at runtime) -- forcing a backend the CPU
 //! doesn't support would be illegal-instruction UB, not just a slow result.
 //! NEON is not benchmarked here: it was only ever run under QEMU emulation
 //! in this crate's development environment, and emulated timings aren't
 //! meaningful throughput numbers.
+//!
+//! `soft_fast` additionally benchmarks `softaes::unprotected` (classic
+//! T-table AES) in place of the default backend's constant-time bitslice
+//! implementation, to quantify the cost of that side-channel protection.
+//! It is NOT used by `AegisState`'s real fallback and is not side-channel
+//! safe -- benchmark-only.
 
 use aegis_rng::{internals, AegisState};
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
@@ -34,6 +40,13 @@ fn bench_soft(c: &mut Criterion) {
     group.bench_function("soft", |b| {
         let mut state = internals::soft_init(&[0x11; 16], &[0x22; 16]);
         b.iter(|| std::hint::black_box(internals::soft_step(&mut state)));
+    });
+    // NOT side-channel safe (T-table AES, cache-timing leaks the key) --
+    // benchmarked only to quantify the cost of the default backend's
+    // constant-time protection. Never use for anything with a real key.
+    group.bench_function("soft_fast (unprotected, NOT side-channel safe)", |b| {
+        let mut state = internals::soft_fast_init(&[0x11; 16], &[0x22; 16]);
+        b.iter(|| std::hint::black_box(internals::soft_fast_step(&mut state)));
     });
     group.finish();
 }

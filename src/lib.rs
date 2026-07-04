@@ -13,6 +13,9 @@
 mod lane;
 mod soft;
 
+#[cfg(feature = "bench-internals")]
+mod soft_fast;
+
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86;
 
@@ -34,6 +37,19 @@ pub mod internals {
 
     pub fn soft_step(bytes: &mut [[u8; 64]; 8]) -> [u8; 512] {
         crate::soft::step(bytes)
+    }
+
+    /// Same as `soft_init`/`soft_step`, but using `softaes::unprotected`
+    /// (classic T-table AES) instead of the default constant-time
+    /// implementation. NOT side-channel safe -- benchmark-only, never use
+    /// this for anything that touches a real secret key.
+    pub fn soft_fast_init(key: &[u8; 16], iv: &[u8; 16]) -> [[u8; 64]; 8] {
+        crate::soft_fast::init(key, iv)
+    }
+
+    /// See [`soft_fast_init`].
+    pub fn soft_fast_step(bytes: &mut [[u8; 64]; 8]) -> [u8; 512] {
+        crate::soft_fast::step(bytes)
     }
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -188,6 +204,25 @@ mod tests {
 
             assert_eq!(&block1[..], &expected[0..512]);
             assert_eq!(&block2[..], &expected[512..1024]);
+        }
+    }
+
+    /// The benchmark-only `soft_fast` backend (T-table AES via
+    /// `softaes::unprotected`) must match the KAT too, before its benchmark
+    /// numbers can be trusted.
+    #[cfg(feature = "bench-internals")]
+    #[test]
+    fn soft_fast_matches_kat() {
+        for vector in VECTORS {
+            let (_, _, expected) = expected_keystream(vector);
+            let key_bytes: [u8; 16] = hex::decode(vector.0).unwrap().try_into().unwrap();
+            let iv_bytes: [u8; 16] = hex::decode(vector.1).unwrap().try_into().unwrap();
+
+            let mut bytes = soft_fast::init(&key_bytes, &iv_bytes);
+            let block1 = soft_fast::step(&mut bytes);
+            let block2 = soft_fast::step(&mut bytes);
+            assert_eq!(&block1[..], &expected[0..512], "soft_fast backend");
+            assert_eq!(&block2[..], &expected[512..1024], "soft_fast backend");
         }
     }
 
