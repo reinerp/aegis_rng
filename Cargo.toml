@@ -1,0 +1,12 @@
+[package]
+name = "aegis_rng"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Minimal AEGIS-128X4 stream cipher, used as a fast keystream generator"
+
+[dependencies]
+softaes = "0.1"
+
+[dev-dependencies]
+hex = "0.4"
