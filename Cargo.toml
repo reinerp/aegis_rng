@@ -5,8 +5,21 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Minimal AEGIS-128X4 stream cipher, used as a fast keystream generator"
 
+[features]
+# Exposes crate::internals: unsafe wrappers around each backend, bypassing
+# runtime CPU dispatch. Not part of the public API -- exists only so
+# benches/ can force-measure backends slower than what this machine's
+# dispatch would pick.
+bench-internals = []
+
 [dependencies]
 softaes = "0.1"
 
 [dev-dependencies]
 hex = "0.4"
+criterion = "0.8"
+
+[[bench]]
+name = "backends"
+harness = false
+required-features = ["bench-internals"]

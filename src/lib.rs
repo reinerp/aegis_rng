@@ -19,9 +19,77 @@ mod x86;
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
 
+/// Unsafe, feature-gated escape hatch around runtime CPU dispatch, so
+/// `benches/` can force-measure a specific backend even on a machine (like
+/// the one this crate was benchmarked on) whose dispatch would otherwise
+/// always pick the fastest available one. Not part of the public API: no
+/// stability guarantees, and callers are responsible for only invoking a
+/// backend the current CPU actually supports.
+#[cfg(feature = "bench-internals")]
+#[doc(hidden)]
+pub mod internals {
+    pub fn soft_init(key: &[u8; 16], iv: &[u8; 16]) -> [[u8; 64]; 8] {
+        crate::soft::init(key, iv)
+    }
+
+    pub fn soft_step(bytes: &mut [[u8; 64]; 8]) -> [u8; 512] {
+        crate::soft::step(bytes)
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    pub mod x86 {
+        /// # Safety
+        /// Caller must ensure the CPU supports SSE2 + AES-NI.
+        pub unsafe fn sse_init(key: &[u8; 16], iv: &[u8; 16]) -> [[u8; 64]; 8] {
+            crate::x86::sse::init(key, iv)
+        }
+        /// # Safety
+        /// Caller must ensure the CPU supports SSE2 + AES-NI.
+        pub unsafe fn sse_step(bytes: &mut [[u8; 64]; 8]) -> [u8; 512] {
+            crate::x86::sse::step(bytes)
+        }
+
+        /// # Safety
+        /// Caller must ensure the CPU supports AVX2 + VAES.
+        pub unsafe fn avx2_init(key: &[u8; 16], iv: &[u8; 16]) -> [[u8; 64]; 8] {
+            crate::x86::avx2::init(key, iv)
+        }
+        /// # Safety
+        /// Caller must ensure the CPU supports AVX2 + VAES.
+        pub unsafe fn avx2_step(bytes: &mut [[u8; 64]; 8]) -> [u8; 512] {
+            crate::x86::avx2::step(bytes)
+        }
+
+        /// # Safety
+        /// Caller must ensure the CPU supports AVX512F + VAES.
+        pub unsafe fn avx512_init(key: &[u8; 16], iv: &[u8; 16]) -> [[u8; 64]; 8] {
+            crate::x86::avx512::init(key, iv)
+        }
+        /// # Safety
+        /// Caller must ensure the CPU supports AVX512F + VAES.
+        pub unsafe fn avx512_step(bytes: &mut [[u8; 64]; 8]) -> [u8; 512] {
+            crate::x86::avx512::step(bytes)
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub mod aarch64 {
+        /// # Safety
+        /// Caller must ensure the CPU supports the NEON crypto extension.
+        pub unsafe fn neon_init(key: &[u8; 16], iv: &[u8; 16]) -> [[u8; 64]; 8] {
+            crate::aarch64::neon::init(key, iv)
+        }
+        /// # Safety
+        /// Caller must ensure the CPU supports the NEON crypto extension.
+        pub unsafe fn neon_step(bytes: &mut [[u8; 64]; 8]) -> [u8; 512] {
+            crate::aarch64::neon::step(bytes)
+        }
+    }
+}
+
 /// The full internal state of an AEGIS-128X4 instance: 8 "wide" AES blocks
 /// (four parallel 128-bit lanes each), 512 bytes total.
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 #[repr(C, align(64))]
 pub struct AegisState {
     blocks: [[u8; 64]; 8],
